@@ -754,8 +754,8 @@ exports.answerWithRAG = async (req, res) => {
   }
 
   try {
-    // 1. 从向量库检索最相关的知识点片段
-    const relevantDocs = await queryVectorStore(String(question).trim(), 4);
+    // 1. 从当前用户自己的向量库检索最相关的知识点片段（按用户隔离）
+    const relevantDocs = await queryVectorStore(String(question).trim(), 4, req.user.id);
 
     // 2. 把检索到的片段拼成上下文（无结果时给空上下文，Prompt 里要求模型如实说不知道）
     const contextText = relevantDocs
@@ -765,7 +765,7 @@ exports.answerWithRAG = async (req, res) => {
     // 3. 遵循大模型上下文协议（MCP）的结构化 Prompt：明确角色 / 指令 / 上下文 / 问题
     const prompt =
       `<role>你是一个知识库问答机器人。</role>\n` +
-      `<instruction>请根据下面提供的<context>信息来回答用户的<question>。如果上下文中没有相关信息，就明确说你不知道，不要编造答案。请让回答简洁明了。</instruction>\n\n` +
+      `<instruction>请根据下面提供的<context>信息来回答用户的<question>。若用户的输入仅是问候或闲聊（如“你好”“你是谁”），自然简短地回应即可；凡涉及知识或事实的问题，仍必须依据上下文作答，如果上下文中没有相关信息，就明确说你不知道，不要编造答案。请让回答简洁明了。</instruction>\n\n` +
       `<context>\n${contextText || '（未检索到相关知识点）'}\n</context>\n\n` +
       `<question>\n${String(question).trim()}\n</question>\n\n` +
       `<answer>你的回答是：</answer>`;
@@ -831,8 +831,8 @@ exports.answerWithRAGStream = async (req, res) => {
   };
 
   try {
-    // 1. 检索最相关片段
-    const relevantDocs = await queryVectorStore(String(question).trim(), 4);
+    // 1. 检索当前用户自己库里的最相关片段（按用户隔离）
+    const relevantDocs = await queryVectorStore(String(question).trim(), 4, req.user.id);
 
     // 2. 拼上下文
     const contextText = relevantDocs
@@ -842,7 +842,7 @@ exports.answerWithRAGStream = async (req, res) => {
     // 3. MCP 结构化 Prompt
     const prompt =
       `<role>你是一个知识库问答机器人。</role>\n` +
-      `<instruction>请根据下面提供的<context>信息来回答用户的<question>。如果上下文中没有相关信息，就明确说你不知道，不要编造答案。请让回答简洁明了。</instruction>\n\n` +
+      `<instruction>请根据下面提供的<context>信息来回答用户的<question>。若用户的输入仅是问候或闲聊（如“你好”“你是谁”），自然简短地回应即可；凡涉及知识或事实的问题，仍必须依据上下文作答，如果上下文中没有相关信息，就明确说你不知道，不要编造答案。请让回答简洁明了。</instruction>\n\n` +
       `<context>\n${contextText || '（未检索到相关知识点）'}\n</context>\n\n` +
       `<question>\n${String(question).trim()}\n</question>\n\n` +
       `<answer>你的回答是：</answer>`;

@@ -39,4 +39,8 @@ const StudyRecordSchema = new mongoose.Schema({
   feedback: { type: Object, default: {} },
 }, { timestamps: true });
 
+// 常用查询索引：按用户拉记录 / 错题本（user + isCorrect）/ 统计聚合
+StudyRecordSchema.index({ user: 1, createdAt: -1 });
+StudyRecordSchema.index({ user: 1, isCorrect: 1 });
+
 module.exports = mongoose.model('StudyRecord', StudyRecordSchema);

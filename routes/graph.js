@@ -30,7 +30,12 @@ router.get('/knowledge-map', auth, async (req, res) => {
     }));
 
     // 2. 边列表：知识点 A 的 content 里提到了知识点 B 的 title，就建一条 A -> B 的「引用」边
-    const titleToId = new Map(kps.map((kp) => [kp.title, kp._id.toString()]));
+    // 短标题（<3 字符，如 "A"、"1"、"B"）不做包含匹配：正文里随便一个字母都会误连，产生大量假边
+    const titleToId = new Map(
+      kps
+        .filter((kp) => kp.title && kp.title.trim().length >= 3)
+        .map((kp) => [kp.title, kp._id.toString()])
+    );
     const links = [];
     const seen = new Set(); // 去重，避免重复建边
 

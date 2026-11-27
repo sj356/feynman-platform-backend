@@ -43,7 +43,8 @@ router.post('/', auth, async (req, res) => {
   }
 });
 
-// 2. 查询记录列表 GET /api/records?kpId=&wrong=1&source=
+// 2. 查询记录列表 GET /api/records?kpId=&wrong=1&source=&page=&limit=
+// 分页参数可选：不传返回全部（兼容首页错题聚合等全量调用方）
 router.get('/', auth, async (req, res) => {
   try {
     const filter = { user: req.user.id };
@@ -52,9 +53,17 @@ router.get('/', auth, async (req, res) => {
     // wrong=1 只看答错的客观题
     if (req.query.wrong === '1') filter.isCorrect = false;
 
-    const list = await StudyRecord.find(filter)
+    let query = StudyRecord.find(filter)
       .populate('kp', 'title status reviewList')
       .sort({ createdAt: -1 });
+    const limit = parseInt(req.query.limit, 10);
+    const page = parseInt(req.query.page, 10);
+    if (Number.isFinite(limit) && limit > 0) {
+      const safeLimit = Math.min(limit, 200);
+      const safePage = Number.isFinite(page) && page > 0 ? page : 1;
+      query = query.skip((safePage - 1) * safeLimit).limit(safeLimit);
+    }
+    const list = await query;
     res.json(list);
   } catch (err) {
     console.error('查询学习记录失败:', err.message);
@@ -68,7 +77,8 @@ router.delete('/:id', auth, async (req, res) => {
     const record = await StudyRecord.findById(req.params.id);
     if (!record) return res.status(404).json({ msg: '记录不存在' });
     if (record.user.toString() !== req.user.id) {
-      return res.status(401).json({ msg: 'Not authorized' });
+      // 403=已登录但无权（401 会被前端拦截器当成登录失效强制登出）
+      return res.status(403).json({ msg: '无权操作该记录' });
     }
     await StudyRecord.findByIdAndDelete(req.params.id);
     res.json({ msg: '记录已删除' });

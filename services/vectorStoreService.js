@@ -1,14 +1,26 @@
 // services/vectorStoreService.js
 // RAG 索引服务：知识点切分 → 千帆向量化 → 存入本地 HNSWLib 向量库
+// 【按用户隔离】每个用户一个独立子目录 vector_store/<userId>/，检索只查自己的库，
+// 避免多账号之间互相检索到对方的知识点（隐私隔离）。
 const path = require('path');
+const fs = require('fs/promises');
 const { HNSWLib } = require('@langchain/community/vectorstores/hnswlib');
 const { OpenAIEmbeddings } = require('@langchain/openai');
 const {
   RecursiveCharacterTextSplitter,
 } = require('@langchain/textsplitters');
 
-// 向量库在本地磁盘的保存目录（后端根目录下的 vector_store）
-const VECTOR_STORE_PATH = path.join(__dirname, '../vector_store');
+// 向量库根目录（后端根目录下的 vector_store）
+const VECTOR_STORE_ROOT = path.join(__dirname, '../vector_store');
+
+// 用户 id 只允许 24 位十六进制（Mongo ObjectId），防止路径穿越
+function getStorePath(userId) {
+  const id = String(userId || '');
+  if (!/^[a-f0-9]{24}$/i.test(id)) {
+    throw new Error(`非法的用户 id，无法定位向量库：${id}`);
+  }
+  return path.join(VECTOR_STORE_ROOT, id);
+}
 
 // 初始化千帆 Embedding 模型（ModelBuilder OpenAI 兼容接口）
 // 鉴权使用单串 Bearer Key（bce-v3/ALTAK-...），走 https://qianfan.baidubce.com/v2
@@ -27,8 +39,8 @@ const textSplitter = new RecursiveCharacterTextSplitter({
 });
 
 /**
- * 将单个知识点的内容写入向量数据库
- * @param {object} knowledgePoint 含 _id 和 content 的知识点对象
+ * 将单个知识点的内容写入该知识点所属用户的向量库
+ * @param {object} knowledgePoint 含 _id、user、content 的知识点对象
  */
 exports.addKnowledgePointToStore = async (knowledgePoint) => {
   try {
@@ -37,30 +49,35 @@ exports.addKnowledgePointToStore = async (knowledgePoint) => {
       console.log('知识点内容为空，跳过向量化。');
       return;
     }
+    // 从知识点自身的 user 字段定位库目录（创建/更新路由传入的对象都带 user）
+    const storePath = getStorePath(knowledgePoint.user);
 
     console.log(`正在为知识点 ${knowledgePoint._id} 创建向量...`);
 
-    // 1. 切分文本，并给每个文本块挂上知识点 id 作为元数据
+    // 1. 切分文本，并给每个文本块挂上知识点 id 与用户 id 作为元数据
     const docs = await textSplitter.createDocuments(
       [knowledgePoint.content],
-      [{ knowledgePointId: knowledgePoint._id.toString() }]
+      [{
+        knowledgePointId: knowledgePoint._id.toString(),
+        userId: knowledgePoint.user.toString(),
+      }]
     );
 
     console.log(`知识点被分割成 ${docs.length} 个文本块。`);
 
-    // 2. 向量库已存在则加载后追加；不存在则新建
+    // 2. 该用户的向量库已存在则加载后追加；不存在则新建
     let vectorStore;
     try {
-      vectorStore = await HNSWLib.load(VECTOR_STORE_PATH, embeddings);
+      vectorStore = await HNSWLib.load(storePath, embeddings);
       await vectorStore.addDocuments(docs);
-      console.log('向已存在的向量库中添加了新文档。');
+      console.log('已向该用户的向量库追加新文档。');
     } catch (e) {
-      console.log('未找到向量库，正在创建新的...');
+      console.log('该用户尚无向量库，正在创建...');
       vectorStore = await HNSWLib.fromDocuments(docs, embeddings);
     }
 
-    // 3. 把向量库持久化到本地文件
-    await vectorStore.save(VECTOR_STORE_PATH);
+    // 3. 持久化到该用户的目录
+    await vectorStore.save(storePath);
     console.log(`知识点 ${knowledgePoint._id} 的向量已成功保存。`);
   } catch (error) {
     // 索引失败不影响主业务（知识点本身已入库），只记录错误
@@ -69,15 +86,18 @@ exports.addKnowledgePointToStore = async (knowledgePoint) => {
 };
 
 /**
- * 从向量数据库中检索与问题最相关的文档片段
+ * 在指定用户的向量库中检索与问题最相关的文档片段
  * @param {string} query 用户的问题
  * @param {number} k 返回最相关的 k 个片段，默认 4
+ * @param {string} userId 当前登录用户 id（必传，保证只检索自己的库）
  * @returns {Promise<Array<{pageContent:string, metadata:object}>>}
  */
-exports.queryVectorStore = async (query, k = 4) => {
+exports.queryVectorStore = async (query, k = 4, userId) => {
   try {
-    // 1. 加载本地向量库
-    const vectorStore = await HNSWLib.load(VECTOR_STORE_PATH, embeddings);
+    const storePath = getStorePath(userId);
+
+    // 1. 加载该用户的本地向量库
+    const vectorStore = await HNSWLib.load(storePath, embeddings);
 
     // 2. 创建检索器，返回语义最相近的 k 个结果
     const retriever = vectorStore.asRetriever(k);
@@ -88,7 +108,7 @@ exports.queryVectorStore = async (query, k = 4) => {
     console.log(`为问题 "${query}" 检索到 ${relevantDocs.length} 个相关文档。`);
     return relevantDocs;
   } catch (error) {
-    // 向量库文件还不存在（还没索引过任何知识点）时按空结果处理，不抛错
+    // 向量库文件还不存在（该用户还没索引过任何知识点）时按空结果处理，不抛错
     const msg = error?.message || '';
     const notExist =
       error?.code === 'ENOENT' ||
@@ -97,7 +117,7 @@ exports.queryVectorStore = async (query, k = 4) => {
       msg.includes('cannot find') ||
       msg.includes('Cannot find');
     if (notExist) {
-      console.log('向量库尚未创建，返回空检索结果。');
+      console.log('该用户的向量库尚未创建，返回空检索结果。');
       return [];
     }
     console.error('从向量库检索失败:', error?.response?.data || error.message || error);
@@ -106,34 +126,36 @@ exports.queryVectorStore = async (query, k = 4) => {
 };
 
 /**
- * 按当前数据库里现存的知识点重建本地向量库。
- * 用途：删除知识点后，把旧向量（含已删除条目）清掉，只保留现存知识点的向量。
- * @param {Array<{_id:any, title?:string, content:string}>} knowledgePoints 现存知识点列表
+ * 按现存知识点重建指定用户的向量库（删除知识点后清掉旧向量）
+ * @param {Array<{_id:any, title?:string, content:string}>} knowledgePoints 该用户现存知识点列表
+ * @param {string} userId 用户 id
  */
-exports.rebuildIndexForKnowledgePoints = async (knowledgePoints = []) => {
+exports.rebuildIndexForKnowledgePoints = async (knowledgePoints = [], userId) => {
   try {
-    // 1. 过滤掉内容为空的条目，并切分文本、挂上知识点 id
+    const storePath = getStorePath(userId);
+
+    // 1. 过滤空内容条目，切分文本、挂上知识点 id 与用户 id
     const docs = [];
     for (const kp of knowledgePoints) {
       if (!kp || !kp.content || !String(kp.content).trim()) continue;
       const chunks = await textSplitter.createDocuments(
         [kp.content],
-        [{ knowledgePointId: kp._id.toString() }]
+        [{ knowledgePointId: kp._id.toString(), userId: String(userId) }]
       );
       docs.push(...chunks);
     }
 
-    // 2. 没有现存知识点：直接清空本地向量库文件
+    // 2. 没有现存知识点：直接删掉该用户的库目录
     if (docs.length === 0) {
-      await HNSWLib.delete({ directory: VECTOR_STORE_PATH }).catch(() => {});
-      console.log('现存知识点为空，已清空本地向量库。');
+      await fs.rm(storePath, { recursive: true, force: true });
+      console.log('该用户现存知识点为空，已清空其向量库。');
       return;
     }
 
     // 3. 用现存知识点重新向量化并落盘（覆盖旧库）
     const vectorStore = await HNSWLib.fromDocuments(docs, embeddings);
-    await vectorStore.save(VECTOR_STORE_PATH);
-    console.log(`已按 ${knowledgePoints.length} 条现存知识点重建向量库，共 ${docs.length} 个文本块。`);
+    await vectorStore.save(storePath);
+    console.log(`已按 ${knowledgePoints.length} 条现存知识点重建用户 ${userId} 的向量库，共 ${docs.length} 个文本块。`);
   } catch (error) {
     // 重建失败不影响主业务（知识点本身已在数据库），只记录错误
     console.error('重建向量库失败:', error?.response?.data || error.message || error);

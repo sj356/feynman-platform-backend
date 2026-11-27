@@ -24,4 +24,7 @@ const KnowledgePointSchema = new mongoose.Schema({
     }
 }, { timestamps: true });
 
+// 常用查询索引：列表/图谱/统计都按 user 过滤再按时间排序
+KnowledgePointSchema.index({ user: 1, createdAt: -1 });
+
 module.exports = mongoose.model('KnowledgePoint', KnowledgePointSchema);

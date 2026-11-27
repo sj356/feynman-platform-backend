@@ -1,0 +1,11 @@
+# 后端 .dockerignore —— 避免把本机依赖、密钥、向量库备份打进镜像
+node_modules
+npm-debug.log
+.env
+vector_store
+vector_store_backup_20261119
+.git
+.gitignore
+Dockerfile
+.dockerignore
+README.md
